@@ -108,7 +108,7 @@ function inferRole(
   return 'body';
 }
 
-function liteparsePageToExtractedSlide(page: LiteParsePageLike): ExtractedSlide {
+function liteparsePageToExtractedSlide(page: LiteParsePageLike, evidenceRefs: string[]): ExtractedSlide {
   const { textItems, width: pageW, height: pageH, pageNum } = page;
 
   const blocks: ExtractedBlock[] = [];
@@ -212,7 +212,7 @@ function liteparsePageToExtractedSlide(page: LiteParsePageLike): ExtractedSlide 
     sectionId: 'imported',
     audienceProfileId: 'imported',
     themePresetId: 'imported',
-    evidenceRefs: [],
+    evidenceRefs,
     assetRefs: [],
     citationPolicy: 'none',
     speakerNotesMode: 'none',
@@ -223,12 +223,34 @@ function liteparsePageToExtractedSlide(page: LiteParsePageLike): ExtractedSlide 
   };
 }
 
+interface LiteParseSlideEvidence {
+  refsByPage: ReadonlyMap<number, readonly string[]>;
+  // Registered chunks from the same PDF import as the pages and mapping.
+  allowedChunks: readonly Pick<ExtractedChunk, "id" | "page">[];
+}
+
 /**
  * Convert liteparse pages into SlideSpec[] with synthesized animKeys.
  * Accepts real liteparse ParsedPage objects or hand-crafted fixtures for testing.
  */
-export function liteparsePagesToSlides(pages: LiteParsePageLike[]): SlideSpec[] {
-  const extracted: ExtractedSlide[] = pages.map(liteparsePageToExtractedSlide);
+export function liteparsePagesToSlides(
+  pages: LiteParsePageLike[],
+  evidence?: LiteParseSlideEvidence,
+): SlideSpec[] {
+  const allowedByPage = new Map<number, Set<string>>();
+  for (const { id, page } of evidence?.allowedChunks ?? []) {
+    if (page === undefined) continue;
+    const allowed = allowedByPage.get(page);
+    if (allowed) allowed.add(id);
+    else allowedByPage.set(page, new Set([id]));
+  }
+
+  const extracted = pages.map((page) => {
+    const requested = evidence?.refsByPage.get(page.pageNum);
+    const allowed = allowedByPage.get(page.pageNum);
+    const evidenceRefs = requested && allowed ? [...new Set(requested.filter((id) => allowed.has(id)))] : [];
+    return liteparsePageToExtractedSlide(page, evidenceRefs);
+  });
   synthesizeAnimKeys(extracted);
   return stripInternal(extracted);
 }
@@ -541,8 +563,15 @@ async function extractPdf(buf: Buffer, presentationId: string): Promise<Omit<Ext
     }
   }
 
-  // Phase 6: Synthesize animKeys from liteparse spatial bboxes.
-  const slides = liteparsePagesToSlides(effectivePages);
+  // Phase 6: Synthesize animKeys and attach evidence from this PDF's chunks.
+  const refsByPage = new Map<number, string[]>();
+  for (const { id, page } of chunks) {
+    if (page === undefined) continue;
+    const refs = refsByPage.get(page);
+    if (refs) refs.push(id);
+    else refsByPage.set(page, [id]);
+  }
+  const slides = liteparsePagesToSlides(effectivePages, { refsByPage, allowedChunks: chunks });
 
   return { fullText: fullText.trim(), chunks, images, sourceUrl, slides };
 }

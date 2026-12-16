@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 
 import { extractText, stripFences, stripXmlTags, liteparsePagesToSlides, type LiteParsePageLike } from "@/lib/generation/extract";
 import { preprocessMathXml } from "@/lib/generation/omml/omml";
+import { AUDIENCE_PROFILES } from "@/lib/generation/audience";
+import { validateSlides } from "@/lib/generation/validate";
 
 // ---- stripFences ----
 
@@ -204,4 +206,74 @@ test("liteparsePagesToSlides: recurring headline on adjacent pages shares a stab
   assert.ok(h2, "slide 2 has a headline block");
   assert.ok(h1!.animKey?.startsWith("lp:title:"), `slide 1 headline animKey should start with lp:title: (got ${h1!.animKey})`);
   assert.equal(h1!.animKey, h2!.animKey, "both slides share the same animKey for the recurring headline");
+});
+
+const evidenceFixturePages: LiteParsePageLike[] = [4, 2, 7].map((pageNum) => ({
+  pageNum,
+  width: 720,
+  height: 540,
+  textItems: [
+    { text: "Quarterly Review", x: 100, y: 50, width: 300, height: 30, fontSize: 24 },
+    { text: `Recorded quarterly results from page ${pageNum}.`, x: 100, y: 200, width: 400, height: 12, fontSize: 12 },
+  ],
+}));
+
+const evidenceFixtureChunks = [
+  { page: 4, id: "CHK-p4-01" },
+  { page: 2, id: "CHK-p2-01" },
+  { page: 7, id: "CHK-p7-01" },
+];
+
+test("liteparsePagesToSlides: only mapped, registered same-page refs satisfy factual slide validation", () => {
+  const refsByPage = new Map([
+    [4, ["CHK-p2-01", "CHK-p4-01", "CHK-p4-99", "CHK-p4-01"]],
+    [2, ["CHK-p2-01", "CHK-p7-01"]],
+  ]);
+  const slides = liteparsePagesToSlides(evidenceFixturePages, {
+    refsByPage,
+    allowedChunks: evidenceFixtureChunks,
+  });
+
+  assert.deepEqual(slides.map((slide) => slide.id), ["lp-slide-4", "lp-slide-2", "lp-slide-7"]);
+  assert.deepEqual(slides.map((slide) => slide.evidenceRefs), [["CHK-p4-01"], ["CHK-p2-01"], []]);
+
+  const withoutMapping = liteparsePagesToSlides(evidenceFixturePages);
+  assert.deepEqual(withoutMapping.map((slide) => slide.evidenceRefs), [[], [], []]);
+  assert.deepEqual(slides.map((slide) => ({ ...slide, evidenceRefs: [] })), withoutMapping);
+
+  const warnings = validateSlides(
+    slides.map((slide, i) => ({
+      type: "statement",
+      label: "IMPORTED",
+      color: "#a78bfa",
+      headline: evidenceFixturePages[i].textItems[1].text,
+      evidenceRefs: slide.evidenceRefs,
+    })),
+    {
+      audienceProfile: AUDIENCE_PROFILES.academic,
+      scope: "section",
+      validChunkIds: new Set(evidenceFixtureChunks.map(({ id }) => id)),
+    },
+  );
+  assert.deepEqual(warnings.filter(({ field }) => field === "evidenceRefs"), [{
+    slideIndex: 2,
+    field: "evidenceRefs",
+    message: "statement slide requires evidenceRefs for this audience/profile.",
+    severity: "critical",
+  }]);
+});
+
+test("liteparsePagesToSlides: a registration on the same page in another import does not carry over", () => {
+  const refsByPage = new Map([[4, ["CHK-p4-02"]]]);
+  const otherImport = liteparsePagesToSlides(evidenceFixturePages, {
+    refsByPage,
+    allowedChunks: [{ page: 4, id: "CHK-p4-02" }],
+  });
+  assert.deepEqual(otherImport[0].evidenceRefs, ["CHK-p4-02"]);
+
+  const currentImport = liteparsePagesToSlides(evidenceFixturePages, {
+    refsByPage,
+    allowedChunks: evidenceFixtureChunks,
+  });
+  assert.deepEqual(currentImport[0].evidenceRefs, []);
 });
